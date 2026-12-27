@@ -1,0 +1,357 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.1.0-rc.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          BASE="${VERSION%%+*}"
+          PRERELEASE="false"
+          if [[ "$BASE" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build Linux ${{ matrix.arch }}
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" -o dist/handline ./cmd/handline
+          tar -C dist -czf "handline_${VERSION}_linux_${GOARCH}.tar.gz" handline
+          rm -f dist/handline
+
+      - name: Upload Linux archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-linux-${{ matrix.arch }}
+          path: handline_${{ needs.resolve.outputs.version }}_linux_${{ matrix.arch }}.tar.gz
+
+  build-macos:
+    needs: resolve
+    runs-on: macos-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build macOS arm64 and amd64
+        env:
+          CGO_ENABLED: '1'
+          GOOS: darwin
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          for arch in arm64 amd64; do
+            mkdir -p "dist/${arch}"
+            GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" \
+              -o "dist/${arch}/handline" ./cmd/handline
+          done
+
+      - name: Sign and notarize macOS binaries
+        env:
+          PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+          CERT_P12: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
+          NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          if [ -z "$CERT_P12" ]; then
+            if [ "$PRERELEASE" != "true" ]; then
+              echo "::error::APPLE_DEVELOPER_ID_CERT_P12 is required for stable macOS releases."
+              exit 1
+            fi
+            echo "::warning::Signing secrets not configured; using ad-hoc signature for pre-release macOS binaries."
+            for arch in arm64 amd64; do
+              codesign -f -i app.handline.host -s - "dist/${arch}/handline"
+              codesign --verify --strict "dist/${arch}/handline"
+            done
+            exit 0
+          fi
+
+          for req in CERT_PASSWORD SIGN_IDENTITY NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER_ID; do
+            if [ -z "${!req}" ]; then
+              echo "::error::Missing required Apple signing/notarization secret: $req"
+              exit 1
+            fi
+          done
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/handline-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          KEY_PATH="$RUNNER_TEMP/notary-key.p8"
+
+          printf '%s' "$CERT_P12" | base64 --decode > "$CERT_PATH"
+          printf '%s' "$NOTARY_KEY_P8" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$CERT_PATH" "$KEY_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          for arch in arm64 amd64; do
+            BIN="dist/${arch}/handline"
+            ZIP="$RUNNER_TEMP/handline-${arch}.zip"
+            NOTARY_OUT="$RUNNER_TEMP/notary-${arch}.json"
+            codesign --force --options runtime --timestamp -i app.handline.host -s "$SIGN_IDENTITY" "$BIN"
+            codesign --verify --strict --verbose=2 "$BIN"
+            ditto -c -k --keepParent "$BIN" "$ZIP"
+            xcrun notarytool submit "$ZIP" \
+              --key "$KEY_PATH" \
+              --key-id "$NOTARY_KEY_ID" \
+              --issuer "$NOTARY_ISSUER_ID" \
+              --wait \
+              --output-format json > "$NOTARY_OUT"
+            STATUS="$(jq -r '.status // empty' "$NOTARY_OUT")"
+            SUB_ID="$(jq -r '.id // empty' "$NOTARY_OUT")"
+            if [ "$STATUS" != "Accepted" ]; then
+              echo "::error::Notarization for ${arch} was not accepted (status: ${STATUS:-unknown}, id: ${SUB_ID:-none})"
+              if [ -n "$SUB_ID" ]; then
+                xcrun notarytool log "$SUB_ID" \
+                  --key "$KEY_PATH" \
+                  --key-id "$NOTARY_KEY_ID" \
+                  --issuer "$NOTARY_ISSUER_ID" || true
+              fi
+              exit 1
+            fi
+          done
+
+      - name: Clean up signing materials
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/handline-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP"/handline-*.zip "$RUNNER_TEMP"/notary-*.json
+
+      - name: Package macOS archives
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          for arch in arm64 amd64; do
+            tar -C "dist/${arch}" -czf "handline_${VERSION}_darwin_${arch}.tar.gz" handline
+          done
+
+      - name: Upload macOS archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: archives-macos
+          path: handline_${{ needs.resolve.outputs.version }}_darwin_*.tar.gz
+
+  publish:
+    needs: [resolve, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download build archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Publish GitHub Release (or reuse existing checksums on retry)
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+        run: |
+          cd release-files
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::Release ${TAG} already exists; reusing published checksums.txt for retry."
+            gh release download "$TAG" -p checksums.txt --clobber
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          for target in darwin_arm64 darwin_amd64 linux_arm64 linux_amd64; do
+            file="handline_${VERSION}_${target}.tar.gz"
+            if [ ! -f "$file" ]; then
+              echo "::error::Missing expected release archive: $file"
+              exit 1
+            fi
+          done
+
+          sha256sum \
+            "handline_${VERSION}_darwin_arm64.tar.gz" \
+            "handline_${VERSION}_darwin_amd64.tar.gz" \
+            "handline_${VERSION}_linux_arm64.tar.gz" \
+            "handline_${VERSION}_linux_amd64.tar.gz" > checksums.txt
+          cat checksums.txt
+
+          FLAGS=(--title "$TAG" --generate-notes --verify-tag)
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            "handline_${VERSION}_darwin_arm64.tar.gz" \
+            "handline_${VERSION}_darwin_amd64.tar.gz" \
+            "handline_${VERSION}_linux_arm64.tar.gz" \
+            "handline_${VERSION}_linux_amd64.tar.gz" \
+            checksums.txt \
+            "${FLAGS[@]}"
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        if: steps.release.outputs.created == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-files/handline_${{ needs.resolve.outputs.version }}_*.tar.gz
+            release-files/checksums.txt
+
+      - name: Generate Homebrew formula
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          cd release-files
+          SHA_DARWIN_ARM64="$(awk -v f="handline_${VERSION}_darwin_arm64.tar.gz" '$2 == f {print $1; exit}' checksums.txt)"
+          SHA_DARWIN_AMD64="$(awk -v f="handline_${VERSION}_darwin_amd64.tar.gz" '$2 == f {print $1; exit}' checksums.txt)"
+          SHA_LINUX_ARM64="$(awk -v f="handline_${VERSION}_linux_arm64.tar.gz" '$2 == f {print $1; exit}' checksums.txt)"
+          SHA_LINUX_AMD64="$(awk -v f="handline_${VERSION}_linux_amd64.tar.gz" '$2 == f {print $1; exit}' checksums.txt)"
+
+          for var in SHA_DARWIN_ARM64 SHA_DARWIN_AMD64 SHA_LINUX_ARM64 SHA_LINUX_AMD64; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing checksum for ${var} in checksums.txt"
+              exit 1
+            fi
+          done
+
+          cat > handline.rb <<EOF
+          class Handline < Formula
+            desc "Host service for the Handline iPhone and iPad app over Tailscale"
+            homepage "https://github.com/handline-sh/handline"
+            version "${VERSION}"
+            license "Apache-2.0"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/handline-sh/handline/releases/download/${TAG}/handline_${VERSION}_darwin_arm64.tar.gz"
+                sha256 "${SHA_DARWIN_ARM64}"
+              else
+                url "https://github.com/handline-sh/handline/releases/download/${TAG}/handline_${VERSION}_darwin_amd64.tar.gz"
+                sha256 "${SHA_DARWIN_AMD64}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.arm?
+                url "https://github.com/handline-sh/handline/releases/download/${TAG}/handline_${VERSION}_linux_arm64.tar.gz"
+                sha256 "${SHA_LINUX_ARM64}"
+              else
+                url "https://github.com/handline-sh/handline/releases/download/${TAG}/handline_${VERSION}_linux_amd64.tar.gz"
+                sha256 "${SHA_LINUX_AMD64}"
+              end
+            end
+
+            def install
+              bin.install "handline"
+            end
+
+            def caveats
+              <<~EOS
+                Start the background service with:
+                  handline up
+
+                Tailscale must be installed and signed in on this computer.
+              EOS
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/handline version")
+            end
+          end
+          EOF
+
+      - name: Upload generated Homebrew formula artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: homebrew-formula
+          path: release-files/handline.rb
+
+      - name: Update handline-sh/homebrew-tap
+        if: needs.resolve.outputs.prerelease != 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN not set; skipping automatic homebrew-tap update (Formula/handline.rb uploaded as artifact)."
+            exit 0
+          fi
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/handline-sh/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp release-files/handline.rb tap/Formula/handline.rb
+          cd tap
+          git config user.name "handline-release[bot]"
+          git config user.email "handline-release[bot]@users.noreply.github.com"
+          git add Formula/handline.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "handline ${TAG}"
+            git push origin main
+          fi
