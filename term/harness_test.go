@@ -230,7 +230,7 @@ func (h *harness) create(body string) sessionJSON {
 	h.t.Helper()
 	r := h.do("POST", prefix+"/sessions", body)
 	if r.status != 201 {
-		h.t.Fatalf("create: %d %s", r.status, r.body)
+		h.t.Fatalf("create: %d %s (log: %s)", r.status, r.body, strings.TrimSpace(h.log.String()))
 	}
 	var s sessionJSON
 	r.json(h.t, &s)

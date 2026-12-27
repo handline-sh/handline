@@ -75,9 +75,13 @@ func helper(mode string) {
 	name, arg, _ := strings.Cut(mode, ":")
 	switch name {
 	case "fds":
+		// Any descriptor leaked across execve cannot have FD_CLOEXEC set;
+		// ignore close-on-exec descriptors opened by the child Go runtime
+		// itself (such as Linux epoll / race-detector descriptors).
 		var open []string
 		for fd := 0; fd < 256; fd++ {
-			if _, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0); e == 0 {
+			flags, _, e := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
+			if e == 0 && flags&syscall.FD_CLOEXEC == 0 {
 				open = append(open, strconv.Itoa(fd))
 			}
 		}
