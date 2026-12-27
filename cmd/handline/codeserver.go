@@ -50,6 +50,7 @@ var ideSettings = map[string]any{
 	"telemetry.telemetryLevel":                     "off",
 	"update.mode":                                  "none",
 	"extensions.autoCheckUpdates":                  false,
+	"window.autoDetectColorScheme":                 true,
 }
 
 // codeServer runs code-server on a unix socket when the IDE is first

@@ -440,7 +440,7 @@ func TestCodeServerSetup(t *testing.T) {
 	for _, p := range []string{"code-server/data/Machine/settings.json", "code-server/data/User/settings.json"} {
 		var s map[string]any
 		b, _ := os.ReadFile(h.Path(p))
-		if json.Unmarshal(b, &s) != nil || s["chat.disableAIFeatures"] != true || s["workbench.secondarySideBar.defaultVisibility"] != "hidden" || s["telemetry.telemetryLevel"] != "off" {
+		if json.Unmarshal(b, &s) != nil || s["chat.disableAIFeatures"] != true || s["workbench.secondarySideBar.defaultVisibility"] != "hidden" || s["telemetry.telemetryLevel"] != "off" || s["window.autoDetectColorScheme"] != true {
 			t.Errorf("%s: %s", p, b)
 		}
 	}
