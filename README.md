@@ -1,6 +1,14 @@
-# Handline
+<p align="center">
+  <img src="docs/brand/handline-icon.svg" width="96" height="96" alt="Handline" />
+</p>
 
-`handline` is the host service for the Handline iPhone and iPad app. It runs on your Mac or Linux computer, listens only on your Tailscale network, and gives your approved devices access to files, persistent terminals, and VS Code (`code-server`) without passwords or open public ports.
+<h1 align="center">Handline</h1>
+
+<p align="center">
+  Host service for the Handline iPhone and iPad app over Tailscale.
+</p>
+
+`handline` runs on your Mac or Linux computer, listens only on your Tailscale network, and gives your approved devices access to files, persistent terminals, and VS Code (`code-server`) without passwords or open public ports.
 
 ## Requirements
 
