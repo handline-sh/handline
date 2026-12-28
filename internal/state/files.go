@@ -67,6 +67,25 @@ func (h *Home) WriteFile(name string, data []byte) error {
 	return nil
 }
 
+// WriteExecutable replaces an executable file of the folder in one step,
+// as WriteFile does, with mode 0700 so that a script written there can run.
+func (h *Home) WriteExecutable(name string, data []byte) error {
+	tmp, err := h.writeTemp(name, data)
+	if err != nil {
+		return err
+	}
+	if err := h.root.Chmod(tmp, 0o700); err != nil {
+		_ = h.root.Remove(tmp)
+		return err
+	}
+	if err := h.root.Rename(tmp, name); err != nil {
+		_ = h.root.Remove(tmp)
+		return err
+	}
+	h.syncDir()
+	return nil
+}
+
 // CreateFile is WriteFile for a file that must not be there yet: the new
 // file is linked in under the name, which fails when the name exists, so
 // one that appeared meanwhile is kept, and a reader still never sees half

@@ -34,8 +34,8 @@ type config struct {
 	closeTimeout time.Duration // close handshake
 }
 
-func defaultConfig(shell string, env []string, home string) config {
-	shellEnvironment := shellEnv(env, shell, home)
+func defaultConfig(shell string, env []string, home string, browserHelper ...string) config {
+	shellEnvironment := shellEnv(env, shell, home, browserHelper...)
 	return config{
 		command: func(cwd string) *exec.Cmd {
 			// A login shell: argv[0] starts with '-'.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -35,25 +36,26 @@ type session struct {
 	readDone chan struct{} // the pty reader stopped
 	done     chan struct{} // the shell was reaped and the pty closed
 
-	mu         sync.Mutex
-	ring       *ring
-	vt         *tracker
-	lastOutput time.Time
-	cols, rows int
-	running    bool
-	reaped     bool
-	exitCode   *int
-	endedAt    time.Time
-	removed    bool
-	conns      map[*conn]struct{}
-	clients    map[string]*clientState
-	queue      []inputItem
-	queued     int
-	inputOpen  bool
-	queueWake  chan struct{} // cap 1: the writer has work
-	spaceGen   chan struct{} // closed whenever the queue shrinks
-	nudging    bool
-	proc       procCache
+	mu           sync.Mutex
+	ring         *ring
+	vt           *tracker
+	lastOutput   time.Time
+	cols, rows   int
+	running      bool
+	reaped       bool
+	exitCode     *int
+	endedAt      time.Time
+	removed      bool
+	conns        map[*conn]struct{}
+	clients      map[string]*clientState
+	openURLTimes []time.Time
+	queue        []inputItem
+	queued       int
+	inputOpen    bool
+	queueWake    chan struct{} // cap 1: the writer has work
+	spaceGen     chan struct{} // closed whenever the queue shrinks
+	nudging      bool
+	proc         procCache
 }
 
 // clientState is what the service remembers about one client id, across
@@ -125,6 +127,17 @@ func (m *manager) start(cwd string, cols, rows int) (*session, error) {
 	// Its own session, with the pty as controlling terminal (fd 0 in the
 	// child).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	id := newID()
+	// A fresh slice: cmd.Env may be a shared environment reused by every
+	// session, and this session's id belongs to it alone.
+	env := make([]string, 0, len(cmd.Env)+1)
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(kv, "HANDLINE_TERM_SESSION=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = append(env, "HANDLINE_TERM_SESSION="+id)
 	err = cmd.Start()
 	tty.Close()
 	if err != nil {
@@ -134,7 +147,7 @@ func (m *manager) start(cwd string, cols, rows int) (*session, error) {
 	now := m.cfg.now()
 	s := &session{
 		m:          m,
-		id:         newID(),
+		id:         id,
 		created:    now,
 		startCwd:   cwd,
 		name:       filepath.Base(cmd.Path),
@@ -448,6 +461,49 @@ func (s *session) signal(sig syscall.Signal) []int {
 		groups = append(groups, fg)
 	}
 	return groups
+}
+
+const (
+	openURLWindow  = 10 * time.Second
+	openURLBurst   = 5
+	openURLPending = openURLBurst
+)
+
+// openURL queues a URL for every attached client whose pending list has
+// room, and reports delivered true when it was queued for at least one of
+// them. Earlier accepted URLs are never evicted from a full list. It is
+// live only: nothing is written to the ring or kept for a client that
+// connects later. Every accepted request counts against the session's
+// limit, even one with nobody attached, so a runaway shell cannot flood
+// the service.
+func (s *session) openURL(rawURL string) (delivered, rateLimited bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.removed {
+		return false, false
+	}
+	now := s.m.cfg.now()
+	cutoff := now.Add(-openURLWindow)
+	kept := s.openURLTimes[:0]
+	for _, t := range s.openURLTimes {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	s.openURLTimes = kept
+	if len(s.openURLTimes) >= openURLBurst {
+		return false, true
+	}
+	s.openURLTimes = append(s.openURLTimes, now)
+	for c := range s.conns {
+		if c.closed || len(c.pendingURLs) >= openURLPending {
+			continue
+		}
+		c.pendingURLs = append(c.pendingURLs, rawURL)
+		c.wakeup()
+		delivered = true
+	}
+	return delivered, false
 }
 
 // --- state for clients ----------------------------------------------------

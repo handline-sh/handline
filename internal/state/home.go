@@ -263,6 +263,7 @@ const (
 	TermLock      = "term.lock"
 	LogsDir       = "logs"
 	CodeServerDir = "code-server"
+	OpenURLHelper = "open-url"
 )
 
 // SocketPath is the path of a socket in the folder, refused when it is too
