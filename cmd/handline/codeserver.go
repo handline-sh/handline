@@ -87,6 +87,9 @@ func (c *codeServer) find() (string, bool) {
 		fi, err := os.Stat(c.configured)
 		return c.configured, err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
 	}
+	if p, ok := managedCodeServer(c.h); ok {
+		return p, true
+	}
 	p, err := c.lookPath("code-server")
 	if err != nil {
 		return "", false
@@ -96,6 +99,57 @@ func (c *codeServer) find() (string, bool) {
 		return "", false
 	}
 	return p, true
+}
+
+// managedIDECurrent checks handline's own code-server install and returns
+// the path to its binary and the active release folder it resolves to. The
+// install folder is checked like any other in the state folder: this user's,
+// not a link, and not writable by others. current must be a symlink that
+// resolves strictly inside it, and bin/code-server must resolve strictly
+// inside it too, to an executable regular file.
+func managedIDECurrent(h *state.Home) (bin, release string, ok bool) {
+	if h == nil || h.Missing() {
+		return "", "", false
+	}
+	dir := h.Path(state.IDEDir)
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return "", "", false
+	}
+	switch {
+	case fi.Mode()&fs.ModeSymlink != 0, !fi.IsDir(), !ownedByMe(fi), fi.Mode().Perm()&0o022 != 0:
+		return "", "", false
+	}
+	evalDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", "", false
+	}
+	cur := filepath.Join(dir, "current")
+	cfi, err := os.Lstat(cur)
+	if err != nil || cfi.Mode()&fs.ModeSymlink == 0 {
+		return "", "", false
+	}
+	resolvedCur, err := filepath.EvalSymlinks(cur)
+	if err != nil || resolvedCur == evalDir || !within(resolvedCur, evalDir) {
+		return "", "", false
+	}
+	bin = filepath.Join(cur, "bin", "code-server")
+	resolvedBin, err := filepath.EvalSymlinks(bin)
+	if err != nil || resolvedBin == evalDir || !within(resolvedBin, evalDir) {
+		return "", "", false
+	}
+	bfi, err := os.Stat(resolvedBin)
+	if err != nil || !bfi.Mode().IsRegular() || bfi.Mode()&0o111 == 0 {
+		return "", "", false
+	}
+	return bin, resolvedCur, true
+}
+
+// managedCodeServer is handline's own code-server under
+// ~/.handline/ide/current/bin/code-server, when that install is safe to use.
+func managedCodeServer(h *state.Home) (string, bool) {
+	bin, _, ok := managedIDECurrent(h)
+	return bin, ok
 }
 
 // State is idle, starting, ready, failed or missing.

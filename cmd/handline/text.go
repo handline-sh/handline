@@ -97,6 +97,24 @@ var text = struct {
 	FoldersApplied string
 	FoldersNextRun string
 
+	// ide.
+	IDEStatusManaged       string
+	IDEStatusVersion       string
+	IDEStatusConfig        string
+	IDEStatusConfigMissing string
+	IDEStatusPath          string
+	IDEStatusMissing       string
+	IDEInstallAsk          string
+	IDEDownloading         string
+	IDEVerifying           string
+	IDEExtracting          string
+	IDEInstalled           string
+	IDEAlreadyInstalled    string
+	IDEInstallFailed       string
+	IDEInUse               string
+	IDENextOpen            string
+	IDEConfigOverride      string
+
 	// up, down, uninstall.
 	UpIntro                string
 	UpAgain                string
@@ -118,6 +136,9 @@ var text = struct {
 	TSRunning              string
 	UpFoldersAsk           string
 	UpFoldersPrompt        string
+	UpIDEMissing           string
+	UpIDEConfigMissing     string
+	UpIDEInstallAsk        string
 	UpFoldersNone          string
 	UpFoldersSet           string
 	UpFoldersKept          string
@@ -197,6 +218,10 @@ Usage:
   handline folders                      folders the app's Files may read and write
   handline folders add <path>           add a folder
   handline folders remove <path>        remove a folder
+  handline ide [status]                 show which code-server handline uses
+  handline ide install [--version <tag>] [--yes]
+                                        install code-server into ~/.handline/ide
+  handline ide upgrade [--yes]          update handline's code-server to the latest release
   handline serve                        run the service in this terminal (handline up runs it for you)
   handline term                         run the terminal service (handline up runs it for you)
   handline open-url <url>               hand a URL from a shell to the app (the shells' BROWSER)
@@ -246,7 +271,7 @@ State is kept in ~/.handline, or in HANDLINE_HOME.
 		"idle":     "VS Code:    starts when first opened\n",
 		"starting": "VS Code:    starting\n",
 		"failed":   "VS Code:    could not be started; see %s\n",
-		"missing":  "VS Code:    code-server is not installed; files and terminals work without it\n",
+		"missing":  "VS Code:    code-server is not installed; files and terminals work without it (run 'handline ide install')\n",
 	},
 	StatusFolders:    "Folders:    %s\n",
 	StatusNoFolders:  "Folders:    none: the app's Files shows nothing\n",
@@ -286,6 +311,23 @@ State is kept in ~/.handline, or in HANDLINE_HOME.
 	FolderNotAbs:   "%q: give a path to a folder.\n",
 	FoldersApplied: "The running service uses the new list at once.\n",
 	FoldersNextRun: "The service will use it when it starts.\n",
+
+	IDEStatusManaged:       "Code-server: %s (managed install in %s)\n",
+	IDEStatusVersion:       "Code-server: %s (managed install in %s, version %s)\n",
+	IDEStatusConfig:        "Code-server: %s (set in config.json)\n",
+	IDEStatusConfigMissing: "Code-server: %s (set in config.json) is not installed\n",
+	IDEStatusPath:          "Code-server: %s (found on PATH)\n",
+	IDEStatusMissing:       "Code-server: not installed; run 'handline ide install'\n",
+	IDEInstallAsk:          "Install code-server %s (%s) into %s? [Y/n] ",
+	IDEDownloading:         "Downloading code-server %s (%s)…\n",
+	IDEVerifying:           "Verifying SHA-256…\n",
+	IDEExtracting:          "Extracting…\n",
+	IDEInstalled:           "Installed code-server %s.\n",
+	IDEAlreadyInstalled:    "code-server %s is already installed.\n",
+	IDEInstallFailed:       "handline: could not install code-server: %v\n",
+	IDEInUse:               "VS Code is currently running on the previous version; run 'handline up' to restart it on the new version.\n",
+	IDENextOpen:            "Handline will use the new version the next time you open the IDE.\n",
+	IDEConfigOverride:      "Note: config.json sets codeServer (%s), which overrides the managed install in ~/.handline/ide.\n",
 
 	UpIntro: `handline up sets up this computer for the Handline app:
   - a background service that runs as you, without sudo, and starts at login
@@ -329,16 +371,19 @@ To keep it running, run this once:
             ` + untag + `
 
 `,
-	TSRunning:       "Tailscale:  connected, as %q (%s)\n\n",
-	UpFoldersAsk:    "Which folders should the app's Files show? Press Enter for your home folder (%s),\nor give folders separated by commas. 'handline folders' changes this later.\n",
-	UpFoldersPrompt: "Folders: ",
-	UpFoldersNone:   "Give at least one folder, or press Enter for your home folder.\n",
-	UpFoldersSet:    "Folders:    %s\n",
-	UpFoldersKept:   "Folders:    %s (as before; 'handline folders' changes them)\n",
-	UpStopped:       "Stopped. Nothing was installed.\n",
-	UpTermStarted:   "Terminal:   started\n",
-	UpTermRestarted: "Terminal:   restarted on this version\n",
-	UpTermSame:      "Terminal:   running this version, %d shell(s) open\n",
+	TSRunning:          "Tailscale:  connected, as %q (%s)\n\n",
+	UpFoldersAsk:       "Which folders should the app's Files show? Press Enter for your home folder (%s),\nor give folders separated by commas. 'handline folders' changes this later.\n",
+	UpFoldersPrompt:    "Folders: ",
+	UpIDEMissing:       "code-server is not installed; install it later with 'handline ide install'.\n",
+	UpIDEConfigMissing: "code-server is not installed at the path set by codeServer in config.json (%s);\nfix or remove codeServer in config.json (it overrides ~/.handline/ide).\n",
+	UpIDEInstallAsk:    "code-server is not installed (needed for the VS Code IDE; Files and Terminal work without it).\nInstall code-server %s (%s) into %s? [Y/n] ",
+	UpFoldersNone:      "Give at least one folder, or press Enter for your home folder.\n",
+	UpFoldersSet:       "Folders:    %s\n",
+	UpFoldersKept:      "Folders:    %s (as before; 'handline folders' changes them)\n",
+	UpStopped:          "Stopped. Nothing was installed.\n",
+	UpTermStarted:      "Terminal:   started\n",
+	UpTermRestarted:    "Terminal:   restarted on this version\n",
+	UpTermSame:         "Terminal:   running this version, %d shell(s) open\n",
 	UpTermKept: `Terminal:   left running on %s, so that its %d open shell(s) stay.
             'handline up --restart-terminal' replaces it and ends the %d shell(s).
 `,

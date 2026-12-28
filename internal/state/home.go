@@ -261,9 +261,14 @@ const (
 	IDESocket     = "ide.sock"
 	ServeLock     = "serve.lock"
 	TermLock      = "term.lock"
+	IDELock       = "ide.lock"
 	LogsDir       = "logs"
 	CodeServerDir = "code-server"
 	OpenURLHelper = "open-url"
+	// IDEDir holds handline's own managed code-server install: releases/
+	// holds each release with its .version, and current is a relative
+	// symlink to the active release.
+	IDEDir = "ide"
 )
 
 // SocketPath is the path of a socket in the folder, refused when it is too

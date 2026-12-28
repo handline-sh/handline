@@ -122,6 +122,17 @@ func (c *cli) up(args []string) int {
 	if code >= 0 {
 		return code
 	}
+	if interactive {
+		if ide, err := newCodeServer(c.h, cfg.CodeServer, nil); err == nil {
+			if _, ok := ide.find(); !ok {
+				if cfg.CodeServer != "" {
+					fmt.Fprintf(c.out, text.UpIDEConfigMissing, c.tilde(cfg.CodeServer))
+				} else if code := c.offerIDE(ctx); code != 0 {
+					return code
+				}
+			}
+		}
+	}
 
 	// Install, or update, the definitions and the processes.
 	specs := jobSpecs(c.h, program, pf.servicePath(program), c.sys.home)
