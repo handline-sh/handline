@@ -31,6 +31,8 @@ type sysEnv struct {
 	// termWait is how long a term whose job runs is asked again before
 	// it counts as not answering.
 	termWait time.Duration
+	// ide is the installer used to fetch and verify code-server releases.
+	ide func() *ideInstaller
 }
 
 var newSysEnv = func() *sysEnv {
@@ -46,6 +48,7 @@ var newSysEnv = func() *sysEnv {
 		poll:       time.Second,
 		answerWait: 30 * time.Second,
 		termWait:   5 * time.Second,
+		ide:        newIDEInstaller,
 	}
 }
 

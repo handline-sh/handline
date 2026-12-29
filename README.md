@@ -14,7 +14,7 @@
 
 - **Tailscale** installed and signed in on your computer.
 - **ripgrep** (`rg`, optional) for fast file and folder search.
-- **code-server** (optional) for the browser-based VS Code IDE; Files and Terminal work without it.
+- **code-server** (optional) for the browser-based VS Code IDE; Files and Terminal work without it. `handline ide install` (or the prompt during `handline up`) installs the latest official standalone `code-server` release into `~/.handline/ide` directly from GitHub Releases with SHA-256 verification, avoiding Homebrew's deprecated `code-server` formula; `handline ide upgrade` updates it later.
 
 ## Install
 
@@ -58,6 +58,10 @@ handline devices remove <device>  # revoke a device and close its open sessions
 handline folders                  # list shared folders
 handline folders add <path>       # share another folder
 handline folders remove <path>    # stop sharing a folder
+handline ide                      # show which code-server handline uses
+handline ide install              # install the latest official code-server into ~/.handline/ide
+handline ide install --version <tag>  # install a specific release tag
+handline ide upgrade              # update handline's code-server to the latest release
 handline down                     # stop the services (keeps settings and approved devices)
 handline uninstall                # stop and remove services and ~/.handline state
 ```

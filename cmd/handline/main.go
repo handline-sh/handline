@@ -8,7 +8,7 @@
 //	handline serve    the gate, the files, and code-server when asked for
 //	handline term     the shells, in a process of their own
 //	handline open-url a URL from a shell, by way of the app
-//	handline status | devices | folders | version
+//	handline status | devices | folders | ide | version
 package main
 
 import (
@@ -73,7 +73,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, text.Version, version())
 		return 0
-	case "serve", "term", "open-url", "status", "devices", "folders", "up", "down", "uninstall":
+	case "serve", "term", "open-url", "status", "devices", "folders", "ide", "up", "down", "uninstall":
 	default:
 		fmt.Fprintf(stderr, text.UnknownCommand, cmd)
 		return 2
@@ -123,6 +123,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return c.status()
 	case "devices":
 		return c.devices(rest)
+	case "ide":
+		return c.ideCmd(rest)
 	case "up":
 		return c.up(rest)
 	case "down":

@@ -195,10 +195,23 @@ spaces or `#`).
   code-server's path), `devices.json`, sockets (`serve.sock` for the
   commands, `term.sock`, `ide.sock`, all 0600, peers checked to be this
   user), lock files, `logs/`, and code-server's own settings, extensions
-  and data in `code-server/`. A folder that is a link, belongs to someone
-  else, may be changed by others, or sits in a parent others may change
-  (unless sticky, as /tmp) is refused. Unix socket paths have a limit of
-  about 104 bytes on macOS; a longer one is refused.
+  and data in `code-server/`. Handline's managed code-server install lives
+  in `ide/`: each release is unpacked into its own
+  `ide/releases/<tag>-<random>/` folder with a `.version` file (0600) naming
+  the tag, and `ide/current` is a relative symlink to the active release,
+  replaced with a single `rename(2)` of a new symlink on install or upgrade
+  so the binary and its version change together. Installs hold `ide.lock`
+  for the whole operation so a second one fails, and older release folders
+  are removed after a successful switch. A folder that is a link,
+  belongs to someone else, may be changed by others, or sits in a parent
+  others may change (unless sticky, as /tmp) is refused. Unix socket paths
+  have a limit of about 104 bytes on macOS; a longer one is refused.
+- code-server is looked up in this order: `codeServer` in `config.json` when
+  set, then handline's managed `~/.handline/ide/current/bin/code-server`
+  (when `ide/` is this user's, not a link, and not group- or world-writable,
+  `ide/current` is a symlink resolving strictly inside `ide/`, and its binary
+  is an executable regular file resolving strictly inside `ide/` too), then
+  `code-server` on `PATH`. `handline ide` shows which one is in use.
 - code-server runs with `--auth none` on `ide.sock` (`--socket-mode 600`,
   checked before use), its own config file and XDG folders, no telemetry,
   no update check, and chat/AI features off in its default settings. The
@@ -278,6 +291,12 @@ does not change need not be reloaded, which would end them.
    running, signed out, waiting for the admin, or this computer tagged
    (then nobody can connect). The service is installed anyway and waits.
 3. Asks for the folders, the first time only (Enter: the home folder).
+   If this is interactive and code-server is not installed, offers to install
+   the latest official release into `~/.handline/ide` (see below); a failed
+   lookup or download is only a note and `up` continues, except Ctrl-C,
+   which stops with status 130. When `config.json` sets `codeServer` and that
+   path is missing, `up` notes the setting instead of offering the managed
+   install, since `codeServer` overrides `~/.handline/ide`.
 4. Writes the definitions; starts `term` and `serve`, or restarts `serve`
    on the program as it is now. A `term` of another version is restarted
    only if no shell is open; otherwise it is left and `up` says so, and
@@ -325,6 +344,43 @@ itself stays; `uninstall` says where it is, or, if Homebrew installed it, the
 
 The service manager is behind an interface; tests use a fake and never
 run launchctl or systemctl.
+
+### Installing code-server: `handline ide`
+
+`handline ide install [--version <tag>] [--yes]` (and
+`handline ide upgrade [--yes]`, which installs the latest release) downloads
+the official standalone `coder/code-server` release for this computer from
+GitHub Releases into `~/.handline/ide`. Requests use HTTPS only, refuse any
+redirect that leaves HTTPS, and have connection, TLS handshake and
+response-header timeouts; a standalone release lookup is also bounded to
+30 seconds, and a download whose bytes stop arriving is cancelled instead of
+waiting forever. The release asset must publish a `sha256:` digest; handline
+streams the download to a temporary file while computing SHA-256 and refuses
+to extract on a missing or mismatched digest. Extraction only allows regular
+files, directories, and links that stay inside a fresh staging folder,
+rejects any entry whose parent path component is a symlink or not a folder
+(so chained symlink parents cannot escape the staging folder), and masks
+group- and world-write permissions. Each release is unpacked into its own
+0700 `ide/releases/<tag>-<random>/` folder, with a `.version` file (0600,
+`tag` and a newline) written inside it before publishing; `ide/current` is
+atomically switched by renaming a new relative symlink (to
+`releases/<tag>-<random>`) over the old one, so binary and version always
+change together. Older release folders are removed after the switch, and an
+`ide.lock` held for the whole install makes a concurrent install fail with
+"another code-server install is already in progress" without touching the
+current install. `--yes` or no terminal skips the confirmation prompt; it
+says when the requested version is already installed. If `serve` is running,
+it reports whether VS Code is still on the previous version (`handline up`
+restarts it) or will use the new one next time it opens. In interactive
+`handline up`, a missing code-server is offered the same way, but a failed
+lookup or download is only a note: files and terminals work without it.
+Ctrl-C during the lookup, prompt or download stops with exit status 130
+without installing. If `config.json` sets `codeServer`, `up` names that
+setting instead of offering the managed install, and after a successful
+`ide install`/`upgrade` a note says `codeServer` in `config.json` overrides
+`~/.handline/ide`. `handline ide` and `handline ide status` use `state.Look`
+and never create `~/.handline`; `install` and `upgrade` create it only after
+the confirmation.
 
 ## What stays for now
 
