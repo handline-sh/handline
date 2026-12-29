@@ -43,7 +43,12 @@ func runTerm(h *state.Home, logger *log.Logger, managed bool) error {
 	if err != nil {
 		return err
 	}
-	svc := term.New(term.Options{Auth: term.Trusted{}, Logger: logger, Version: version()})
+	helper, err := writeBrowserHelper(h)
+	if err != nil {
+		logger.Printf("could not write the browser helper: %v", err)
+		helper = ""
+	}
+	svc := term.New(term.Options{Auth: term.Trusted{}, Logger: logger, Version: version(), BrowserHelper: helper})
 	srv := &http.Server{
 		Handler:           svc,
 		ReadHeaderTimeout: 10 * time.Second,

@@ -29,9 +29,11 @@ const (
 	// Prefix is the gate's own; nothing under it is passed on.
 	Prefix    = "/__gate"
 	helloPath = Prefix + "/v1/hello"
-	// FilesPrefix and TermPrefix are the file and terminal APIs.
+	// FilesPrefix, TermPrefix and AuthPrefix are the file, terminal and
+	// OAuth callback APIs.
 	FilesPrefix = "/__ide/v1"
 	TermPrefix  = "/__ide/term/v1"
+	AuthPrefix  = "/__ide/auth/v1"
 	idePrefix   = "/__ide"
 
 	// lookupTimeout bounds one question to Tailscale. A slow answer is a
@@ -65,9 +67,9 @@ type Gate struct {
 	Version   string
 	// Status is asked for each /hello.
 	Status func(context.Context) Status
-	// Files, Term and IDE get what passed: the file API, the terminal
-	// API, and everything else.
-	Files, Term, IDE http.Handler
+	// Files, Term, Auth and IDE get what passed: the file API, the
+	// terminal API, the OAuth callback API, and everything else.
+	Files, Term, Auth, IDE http.Handler
 	// NeedsApproval is the message of the needs_approval answer.
 	NeedsApproval string
 	Logger        *log.Logger
@@ -167,6 +169,12 @@ func (g *Gate) route(w http.ResponseWriter, r *http.Request, f facts) {
 		g.Files.ServeHTTP(w, r)
 	case under(p, TermPrefix):
 		g.Term.ServeHTTP(w, r)
+	case under(p, AuthPrefix):
+		if g.Auth != nil {
+			g.Auth.ServeHTTP(w, r)
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found", "message": "No such endpoint."})
 	case under(p, idePrefix):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found", "message": "No such endpoint."})
 	default:

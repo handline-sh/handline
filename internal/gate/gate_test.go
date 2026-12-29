@@ -331,6 +331,38 @@ func TestRoutes(t *testing.T) {
 	}
 }
 
+func TestAuthRoutes(t *testing.T) {
+	h := newHarness(t)
+	callback := AuthPrefix + "/callback"
+	// With no Auth handler, the prefix is 404 like other unknown APIs.
+	code, body := do(t, appRequest(t, "POST", h.url+callback))
+	if code != 404 || !strings.Contains(body, `"not_found"`) {
+		t.Fatalf("without Auth: %d %q, want 404", code, body)
+	}
+	auth := &recorder{name: "auth"}
+	h.gate.Auth = auth
+	for _, path := range []string{callback, AuthPrefix, AuthPrefix + "/other"} {
+		code, body := do(t, appRequest(t, "POST", h.url+path))
+		if code != 200 || body != "auth "+path {
+			t.Errorf("%s: %d %q", path, code, body)
+		}
+	}
+	if got := auth.seen(); got == nil || got.URL.Path != AuthPrefix+"/other" {
+		t.Errorf("auth saw %+v", got)
+	}
+	for _, path := range []string{"/__ide/auth/v2/callback", "/__ide/auth/v1x"} {
+		if code, body := do(t, appRequest(t, "POST", h.url+path)); code != 404 || !strings.Contains(body, `"not_found"`) {
+			t.Errorf("%s: %d %q, want 404", path, code, body)
+		}
+	}
+	if _, n := h.up.seen(); n != 0 {
+		t.Errorf("code-server asked %d times", n)
+	}
+	if h.files.seen() != nil || h.term.seen() != nil {
+		t.Error("the request reached another API")
+	}
+}
+
 func TestRemovesHeaders(t *testing.T) {
 	h := newHarness(t)
 	for _, path := range []string{"/x", "/__ide/v1/roots", "/__ide/term/v1/sessions"} {

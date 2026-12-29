@@ -7,6 +7,7 @@
 //	handline down | uninstall
 //	handline serve    the gate, the files, and code-server when asked for
 //	handline term     the shells, in a process of their own
+//	handline open-url a URL from a shell, by way of the app
 //	handline status | devices | folders | version
 package main
 
@@ -72,7 +73,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, text.Version, version())
 		return 0
-	case "serve", "term", "status", "devices", "folders", "up", "down", "uninstall":
+	case "serve", "term", "open-url", "status", "devices", "folders", "up", "down", "uninstall":
 	default:
 		fmt.Fprintf(stderr, text.UnknownCommand, cmd)
 		return 2
@@ -109,6 +110,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return serveMain(h, stderr, managed)
 		}
 		return termMain(h, stderr, managed)
+	case "open-url":
+		return runOpenURL(h, rest, stderr)
 	}
 	c := &cli{h: h, out: stdout, err: stderr, sys: newSysEnv()}
 	switch cmd {

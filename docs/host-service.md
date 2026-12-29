@@ -14,6 +14,7 @@ gets past.
            /__ide/v1/...       files (files/API.md)
            /__ide/term/v1/...  terminals (term/API.md), by unix socket
                                to `handline term`, a process of its own
+           /__ide/auth/v1/...  OAuth loopback callback (below)
            everything else     code-server, by unix socket, --auth none
 
 ## Addresses in the app
@@ -91,7 +92,7 @@ end what is open, but lets nothing new in; what this computer knows by itself
 
 What passes has `X-IDE-Client` and the identity headers (`Tailscale-*`,
 `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, in any spelling) removed. Other
-paths under `/__ide` than the two APIs are 404, never passed on.
+paths under `/__ide` than the three APIs are 404, never passed on.
 
 ### Approval
 
@@ -125,6 +126,42 @@ Under `/__gate/v1`, JSON, `Cache-Control: no-store`, never passed on:
   whether `handline term` answers. `ide` is `ready` also while code-server has
   not been started yet: the first request starts it.
 
+### OAuth callback
+
+A program in a terminal that signs in with a browser OAuth flow prints a
+URL like `http://localhost:<port>/callback?code=…&state=…`; its listener
+runs on this computer, not on the device. The app asks serve to make that
+one request:
+
+`POST /__ide/auth/v1/callback`, behind the gate, JSON
+`{"host":"localhost|127.0.0.1|::1","port":N,"requestURI":"/path?query"}`
+(`Content-Type: application/json`, at most 16 KiB, no other fields, path 1
+to 8192 bytes and starting with a single `/`, printable ASCII only with no
+spaces or `#`).
+
+- A request with `Origin` or `Sec-Fetch-Site` (in any spelling) is refused
+  (403 `forbidden`): no web page may reach it.
+- `port` is 1024 to 65535, and neither 8790 nor serve's own port.
+- The host must be one of the three literal loopback names: no DNS is
+  asked, no proxy is used. `localhost` tries `127.0.0.1` then `[::1]` while
+  connecting only; once connected, the one `GET` is never retried at
+  another address.
+- The outbound request is a single `GET` to that literal loopback address
+  keeping the path and raw query exactly (a bare `?` stays), with only
+  `Accept` and `Connection: close`; no client header, cookie or
+  authorization is forwarded, redirects are not followed, and at most
+  256 KiB of the answer is read. If no candidate connects, or the single
+  `GET` or its response fails (or returns a 1xx status), the answer is a
+  fixed 502 `bad_gateway`, with no raw dial error.
+- The 200 answer is
+  `{"status":N,"contentType":"…","location":"…","body":"<base64>"}`.
+  `contentType` keeps only `text/html` or `text/plain` with a clean
+  `charset` (`utf-8` otherwise; anything else becomes
+  `text/plain; charset=utf-8`). `location` is kept only for a 3xx to an
+  absolute `https` URL. Logs say only `auth-callback: <method> <path>
+  <status> <duration>`, never the port, request URI, query, code, state,
+  location or body.
+
 ## Processes
 
 - `handline serve`: the gate and the files; starts code-server when the IDE is
@@ -139,7 +176,21 @@ Under `/__gate/v1`, JSON, `Cache-Control: no-store`, never passed on:
 - `handline term`: holds the shells, so that restarting `serve` for an update
   does not end them. Reached over a unix socket, 0600 in a 0700 folder; another
   process of the same user could run a shell anyway. `/healthz` on the socket
-  says how many shells run, its pid and its version.
+  says how many shells run, its pid and its version. `POST /open-url` on that
+  socket (term/API.md) lets a shell's `$BROWSER` hand an http/https URL to the
+  app's attached terminal clients as a live-only `open-url` WebSocket message,
+  never stored or replayed; requests with `Origin` or `X-IDE-Client` are
+  refused and each session allows 5 per 10 s. `delivered` is true when the
+  URL was queued for at least one attached client, false when none is
+  attached or every attached client's queue is full; each client queues up
+  to 5 pending URLs and earlier ones are never evicted. Each shell gets
+  `HANDLINE_TERM_SESSION` set to its session id, and `HANDLINE_HOME` when the
+  service has one, so the helper reaches the same state folder.
+- `term` writes `open-url` (0700) in the state folder and gives shells
+  `BROWSER=<state folder>/open-url` when that path has no whitespace or colon.
+  The script runs `handline open-url <url>`; that reads the shell's session id,
+  posts to the `term` socket, exits 0 only if the URL was queued for a client,
+  and never opens a browser on this computer itself.
 - State in `~/.handline` (0700), or `HANDLINE_HOME`: `config.json` (folders, port,
   code-server's path), `devices.json`, sockets (`serve.sock` for the
   commands, `term.sock`, `ide.sock`, all 0600, peers checked to be this

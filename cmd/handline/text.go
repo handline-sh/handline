@@ -40,6 +40,10 @@ var text = struct {
 	TermDown       string
 	TermStartError string
 
+	// open-url.
+	OpenURLBadArgs string
+	OpenURLFailed  string
+
 	// status.
 	StatusRunning    string
 	StatusNotRunning string
@@ -195,6 +199,7 @@ Usage:
   handline folders remove <path>        remove a folder
   handline serve                        run the service in this terminal (handline up runs it for you)
   handline term                         run the terminal service (handline up runs it for you)
+  handline open-url <url>               hand a URL from a shell to the app (the shells' BROWSER)
   handline version                      print the version
 
 State is kept in ~/.handline, or in HANDLINE_HOME.
@@ -219,6 +224,9 @@ State is kept in ~/.handline, or in HANDLINE_HOME.
 	IDEFailed:      "VS Code could not be started on the computer. See its log there.",
 	TermDown:       "The terminal service is not running on the computer.",
 	TermStartError: "could not start the terminal service: %v",
+
+	OpenURLBadArgs: "handline open-url: give one http or https URL.\n",
+	OpenURLFailed:  "handline open-url: the terminal service could not be reached.\n",
 
 	StatusRunning:    "Service:    running (pid %d), version %s\n",
 	StatusNotRunning: "Service:    not running\n",

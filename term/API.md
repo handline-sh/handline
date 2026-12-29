@@ -2,7 +2,8 @@
 
 Served by `host/term` on 127.0.0.1 and published by Tailscale Serve under
 `/__ide/term` on the same origin as code-server. All paths below start with
-`/__ide/term/v1`.
+`/__ide/term/v1`, except `/healthz` and `POST /open-url`, which answer only
+on the service's own socket and are never forwarded by Serve.
 
 A session is a login shell in a pseudo-terminal on the computer. It lives in this
 service, not in a connection: the app may be frozen, change networks or be
@@ -35,7 +36,7 @@ no longer) opens and is closed with 4404.
 
 JSON `{"error": "<code>", "message": "<English text>"}`: 400 `bad_request`,
 401 `signed_out`, 403 `forbidden`, 404 `not_found`, 409 `too_many` (16
-running sessions at most), 502 `host_error`.
+running sessions at most), 429 `rate_limited`, 502 `host_error`.
 
 ## Sessions
 
@@ -56,6 +57,26 @@ Session: `{"id": "…", "title": "zsh", "cwd": "/Users/me", "created": "…", "l
 `cwd` is the shell's current folder when it can be found, else where it
 started. An ended session stays for 10 minutes with `running` false, so that
 its last output can be read; at most the 16 that ended last are kept.
+
+## Opening URLs in the app
+
+`POST /open-url` is on the service's own socket only, outside
+`/__ide/term/v1`, so a web page or a proxied remote request cannot reach
+it. It is what `handline open-url <url>` calls from a shell started by
+`handline term`, with that shell's `HANDLINE_TERM_SESSION` naming its
+session. Any request with an `Origin` or `X-IDE-Client` header is refused
+(403 `forbidden`). The body is JSON
+`{"session":"<32 lowercase hex>","url":"https://…"}`, at most 8 KiB and no
+other fields; `url` is 1 to 4096 bytes, `http` or `https` with a host, and
+has no control characters or whitespace. Answers: 200
+`{"delivered":true|false}`, 400 `bad_request`, 404 `not_found`, 405 for
+anything but POST, 429 `rate_limited` after 5 requests per session in 10 s.
+`delivered` is true when the URL was queued for at least one attached
+client, false when none is attached or every attached client's queue is
+full; each client queues up to 5 pending URLs and earlier ones are never
+evicted. Every accepted request counts toward the limit, even with nobody
+attached. A URL is sent live to the clients attached at that moment and is
+never kept or replayed.
 
 ## WebSocket
 
@@ -97,6 +118,11 @@ Text messages are JSON with a `type`. From the service:
   One follows `hello` when input from this `client` was written before.
 - `{"type":"size","cols":C,"rows":R}` another client changed the size.
 - `{"type":"title","title":"…"}`
+- `{"type":"open-url","url":"https://…"}` a program in the shell used its
+  `$BROWSER` (the `handline open-url` helper) to ask the app to open a URL.
+  It goes only to clients attached at that moment: it is not part of the
+  output stream and is never replayed after a reconnection. The app decides
+  how to open it.
 - `{"type":"exit","code":0}` the shell ended; `code` null after a signal.
   The service then closes with 1000.
 

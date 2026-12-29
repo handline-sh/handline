@@ -53,13 +53,20 @@ func lookupEnv(env []string, name string) string {
 var keptNames = map[string]bool{
 	"HOME": true, "USER": true, "LOGNAME": true, "TMPDIR": true,
 	"LANG": true, "SSH_AUTH_SOCK": true, "__CF_USER_TEXT_ENCODING": true,
+	// HANDLINE_HOME lets `handline open-url` find the same state folder
+	// as the service that started the shell.
+	"HANDLINE_HOME": true,
 }
 
 const systemPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 // shellEnv builds the environment of a new shell from the service's own.
-func shellEnv(base []string, shell, home string) []string {
-	out := make([]string, 0, len(base)+8)
+func shellEnv(base []string, shell, home string, browserHelper ...string) []string {
+	helper := ""
+	if len(browserHelper) > 0 {
+		helper = browserHelper[0]
+	}
+	out := make([]string, 0, len(base)+9)
 	seen := map[string]int{}
 	add := func(kv string) {
 		k, _, _ := strings.Cut(kv, "=")
@@ -95,6 +102,11 @@ func shellEnv(base []string, shell, home string) []string {
 	add("PATH=" + systemPath)
 	if _, ok := seen["LANG"]; !ok {
 		add("LANG=en_US.UTF-8")
+	}
+	// BROWSER takes one word only: a path with whitespace or a colon
+	// (which some tools read as a list) is left out instead.
+	if helper != "" && !strings.ContainsAny(helper, " \t\r\n:") {
+		add("BROWSER=" + helper)
 	}
 	return out
 }

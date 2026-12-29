@@ -180,6 +180,7 @@ func runServe(ctx context.Context, h *state.Home, deps serveDeps) error {
 			Logger:  filesLog,
 		}),
 		Term:          s.termHandler(),
+		Auth:          s.authCallbackHandler(),
 		IDE:           s.ideHandler(),
 		NeedsApproval: text.NeedsApproval,
 		Logger:        deps.logger,

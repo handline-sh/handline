@@ -465,7 +465,7 @@ func TestWaitingList(t *testing.T) {
 
 func TestCleanName(t *testing.T) {
 	for in, want := range map[string]string{
-		"Alex's iPhone":           "Alex's iPhone",
+		"Alex's iPhone":            "Alex's iPhone",
 		"evil\x1b[2J\x1b]0;x\x07":  "evil[2J]0;x",
 		"rtl\u202egnp.exe":         "rtlgnp.exe",
 		"bad\xffutf8":              "badutf8",
@@ -762,6 +762,64 @@ func TestRemoveMarked(t *testing.T) {
 	}
 	if err := RemoveMarked(partial); err != nil {
 		t.Errorf("retry after fixing permissions: %v", err)
+	}
+}
+
+func TestWriteExecutable(t *testing.T) {
+	h := openHome(t)
+	first := []byte("#!/bin/sh\necho one\n")
+	if err := h.WriteExecutable(OpenURLHelper, first); err != nil {
+		t.Fatal(err)
+	}
+	p := h.Path(OpenURLHelper)
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("%s: mode %v regular %v err %v", p, fi.Mode().Perm(), fi.Mode().IsRegular(), err)
+	}
+	if b, err := os.ReadFile(p); err != nil || !bytes.Equal(b, first) {
+		t.Fatalf("content %q %v", b, err)
+	}
+	second := []byte("#!/bin/sh\necho two\n")
+	if err := h.WriteExecutable(OpenURLHelper, second); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(p); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("replaced mode %v err %v", fi.Mode().Perm(), err)
+	}
+	if b, err := os.ReadFile(p); err != nil || !bytes.Equal(b, second) {
+		t.Fatalf("replaced content %q %v", b, err)
+	}
+	// A symlink in the way is replaced, not followed.
+	outside := filepath.Join(filepath.Dir(h.Dir), "outside")
+	if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, h.Path("link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.WriteExecutable("link", second); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(h.Path("link")); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("link replaced by %v %v", fi.Mode(), err)
+	}
+	if b, err := os.ReadFile(outside); err != nil || string(b) != "keep" {
+		t.Errorf("followed the link: %q %v", b, err)
+	}
+	// No temporary files are left behind.
+	ents, _ := os.ReadDir(h.Dir)
+	for _, e := range ents {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Errorf("left %s", e.Name())
+		}
+	}
+	// Without a folder nothing is written.
+	missing, err := Look(filepath.Join(shortTemp(t), "missing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := missing.WriteExecutable(OpenURLHelper, first); err == nil {
+		t.Error("wrote into a missing folder")
 	}
 }
 

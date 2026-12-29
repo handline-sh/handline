@@ -1,6 +1,7 @@
 package term
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -47,13 +48,14 @@ type conn struct {
 	closeOnce sync.Once
 
 	// Guarded by s.mu.
-	sent       int64 // offset of the next output byte to send
-	caughtUp   bool  // has been within maxLag of the end
-	ackSent    uint64
-	sizeMsg    bool
-	titleMsg   bool
-	closed     bool
-	cols, rows int // the size this client asked for; 0 if none
+	sent        int64 // offset of the next output byte to send
+	caughtUp    bool  // has been within maxLag of the end
+	ackSent     uint64
+	sizeMsg     bool
+	titleMsg    bool
+	closed      bool
+	cols, rows  int      // the size this client asked for; 0 if none
+	pendingURLs []string // open-url requests not yet sent
 }
 
 func (c *conn) wakeup() {
@@ -353,6 +355,23 @@ type exitMsg struct {
 	Code *int   `json:"code"`
 }
 
+type openURLMsg struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+// marshalOpenURL encodes an open-url message without turning &, < and >
+// into \u escapes, keeping the message compact for long URLs.
+func marshalOpenURL(rawURL string) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(openURLMsg{"open-url", rawURL}); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 // sender sends output, acknowledgements and notices in order, reading
 // the ring at c's own pace.
 func (c *conn) sender() {
@@ -380,6 +399,14 @@ func (c *conn) sender() {
 			c.titleMsg = false
 			b, _ := json.Marshal(titleMsg{"title", s.titleLocked()})
 			texts = append(texts, b)
+		}
+		if len(c.pendingURLs) > 0 {
+			for _, u := range c.pendingURLs {
+				if b, err := marshalOpenURL(u); err == nil {
+					texts = append(texts, b)
+				}
+			}
+			c.pendingURLs = nil
 		}
 		if c.sent < s.ring.start() {
 			s.dropLocked(c, closeTooSlow, "too slow")

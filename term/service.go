@@ -17,6 +17,9 @@ type Options struct {
 	// Version is what /healthz says, so that an update can tell an older
 	// service it should not end without asking.
 	Version string
+	// BrowserHelper is the executable to give shells as BROWSER, empty for
+	// none. It runs `handline open-url <url>` to hand a URL to the app.
+	BrowserHelper string
 }
 
 // Service holds the shells and answers the API.
@@ -31,7 +34,7 @@ func New(o Options) *Service {
 	env := os.Environ()
 	shell := loginShell(env)
 	home, _ := os.UserHomeDir()
-	m := newManager(defaultConfig(shell, env, home), o.Logger)
+	m := newManager(defaultConfig(shell, env, home, o.BrowserHelper), o.Logger)
 	return &Service{m: m, s: &server{logger: o.Logger, auth: o.Auth, clientHeader: o.ClientHeader, m: m, version: o.Version}}
 }
 

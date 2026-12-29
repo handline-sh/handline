@@ -1,10 +1,13 @@
 package term
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -70,6 +73,369 @@ func TestCwdAndForeground(t *testing.T) {
 		got, _ := h.session(s.ID)
 		return got.Cwd == realSub && got.Foreground == "sleep"
 	})
+}
+
+func openURLPayload(session, raw string) string {
+	b, _ := json.Marshal(map[string]string{"session": session, "url": raw})
+	return string(b)
+}
+
+func TestOpenURLDeliversLive(t *testing.T) {
+	h := newHarness(t)
+	s := h.create("")
+	a := h.dial(s.ID, randomClientID(), -1)
+	b := h.dial(s.ID, randomClientID(), -1)
+	const raw = "https://accounts.example/oauth?code=abc&state=xyz"
+	r := h.do("POST", openURLPath, openURLPayload(s.ID, raw), "X-IDE-Client", "")
+	if r.status != 200 {
+		t.Fatalf("post: %d %s", r.status, r.body)
+	}
+	var out struct{ Delivered bool }
+	r.json(t, &out)
+	if !out.Delivered {
+		t.Fatal("not delivered")
+	}
+	for _, c := range []*client{a, b} {
+		m := c.waitText("open-url", 5*time.Second)
+		if m["url"] != raw {
+			t.Fatalf("open-url %v", m)
+		}
+	}
+	// Live only: a client connecting afterwards does not get it.
+	c := h.dial(s.ID, randomClientID(), -1)
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		c.pump(time.Until(deadline))
+	}
+	for _, m := range c.texts {
+		if m["type"] == "open-url" {
+			t.Fatalf("open-url replayed: %v", m)
+		}
+	}
+	// The log names neither the URL nor the session id.
+	if logs := h.log.String(); strings.Contains(logs, raw) || strings.Contains(logs, "accounts.example") || strings.Contains(logs, s.ID) {
+		t.Errorf("log leaked: %q", logs)
+	} else if !strings.Contains(logs, "POST /open-url 200") {
+		t.Errorf("log %q", logs)
+	}
+}
+
+func TestOpenURLRateLimit(t *testing.T) {
+	h := newHarness(t)
+	s := h.create("")
+	h.dial(s.ID, randomClientID(), -1)
+	const raw = "https://example.com/rate"
+	for i := 1; i <= 5; i++ {
+		r := h.do("POST", openURLPath, openURLPayload(s.ID, raw), "X-IDE-Client", "")
+		if r.status != 200 {
+			t.Fatalf("request %d: %d %s", i, r.status, r.body)
+		}
+		var out struct{ Delivered bool }
+		r.json(t, &out)
+		if !out.Delivered {
+			t.Fatalf("request %d not delivered", i)
+		}
+	}
+	expectError(t, h.do("POST", openURLPath, openURLPayload(s.ID, raw), "X-IDE-Client", ""), 429, "rate_limited")
+	// Requests with nobody attached count as well.
+	s2 := h.create("")
+	for i := 1; i <= 5; i++ {
+		r := h.do("POST", openURLPath, openURLPayload(s2.ID, raw), "X-IDE-Client", "")
+		if r.status != 200 {
+			t.Fatalf("detached request %d: %d %s", i, r.status, r.body)
+		}
+		var out struct{ Delivered bool }
+		r.json(t, &out)
+		if out.Delivered {
+			t.Fatalf("detached request %d delivered", i)
+		}
+	}
+	expectError(t, h.do("POST", openURLPath, openURLPayload(s2.ID, raw), "X-IDE-Client", ""), 429, "rate_limited")
+}
+
+func TestOpenURLBurstKeepsOrder(t *testing.T) {
+	h := newHarness(t)
+	s := h.create("")
+	c := h.dial(s.ID, randomClientID(), -1)
+	var want []string
+	for i := 1; i <= openURLBurst; i++ {
+		raw := fmt.Sprintf("https://example.com/burst/%d", i)
+		want = append(want, raw)
+		r := h.do("POST", openURLPath, openURLPayload(s.ID, raw), "X-IDE-Client", "")
+		if r.status != 200 {
+			t.Fatalf("request %d: %d %s", i, r.status, r.body)
+		}
+		var out struct{ Delivered bool }
+		r.json(t, &out)
+		if !out.Delivered {
+			t.Fatalf("request %d not delivered", i)
+		}
+	}
+	for i, raw := range want {
+		m := c.waitText("open-url", 5*time.Second)
+		if m["url"] != raw {
+			t.Fatalf("open-url %d: %v, want %q", i+1, m, raw)
+		}
+	}
+}
+
+func TestOpenURLNotReplayedAfterReconnect(t *testing.T) {
+	h := newHarness(t)
+	s := h.create("")
+	id := randomClientID()
+	c := h.dial(s.ID, id, -1)
+	c.send(1, "echo before-reconnect-$((6*7))\r")
+	c.waitText("input-ack", 5*time.Second)
+	c.waitOutput("before-reconnect-42", 5*time.Second)
+	from := c.next
+
+	const raw = "https://accounts.example/oauth?code=once&state=xyz"
+	r := h.do("POST", openURLPath, openURLPayload(s.ID, raw), "X-IDE-Client", "")
+	if r.status != 200 {
+		t.Fatalf("post: %d %s", r.status, r.body)
+	}
+	var out struct{ Delivered bool }
+	r.json(t, &out)
+	if !out.Delivered {
+		t.Fatal("not delivered")
+	}
+	if m := c.waitText("open-url", 5*time.Second); m["url"] != raw {
+		t.Fatalf("open-url %v", m)
+	}
+	c.ws.CloseNow()
+	c.waitClose(5 * time.Second)
+	waitFor(t, "client to disconnect", 5*time.Second, func() bool {
+		got, _ := h.session(s.ID)
+		return got.Clients == 0
+	})
+
+	// The same client id reconnects from where it stopped: the earlier
+	// open-url belongs to the old live connection and is not replayed.
+	c2 := h.dial(s.ID, id, from)
+	if c2.hello.From != from || c2.hello.Reset {
+		t.Fatalf("hello after reconnect %+v, want from %d without reset", c2.hello, from)
+	}
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		c2.pump(time.Until(deadline))
+	}
+	for _, m := range c2.texts {
+		if m["type"] == "open-url" {
+			t.Fatalf("open-url replayed after reconnect: %v", m)
+		}
+	}
+	c2.send(2, "echo after-reconnect-$((6*7))\r")
+	c2.waitOutput("after-reconnect-42", 5*time.Second)
+}
+
+func TestOpenURLErrors(t *testing.T) {
+	h := newHarness(t)
+	s := h.create("")
+	h.dial(s.ID, randomClientID(), -1)
+	const raw = "https://example.com/ok"
+	good := openURLPayload(s.ID, raw)
+	for _, method := range []string{"GET", "PUT", "DELETE", "PATCH"} {
+		expectError(t, h.do(method, openURLPath, "", "X-IDE-Client", ""), 405, "bad_request")
+	}
+	// Any Origin or X-IDE-Client header is refused.
+	expectError(t, h.do("POST", openURLPath, good, "X-IDE-Client", "", "Origin", "https://evil.example"), 403, "forbidden")
+	// Even an Origin header with an empty value counts as present; h.do
+	// treats "" as "delete", so send this one directly.
+	empty := func() resp {
+		req, _ := http.NewRequest("POST", h.srv.URL+openURLPath, strings.NewReader(good))
+		req.Header["Origin"] = []string{""}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return resp{res.StatusCode, b}
+	}
+	expectError(t, empty(), 403, "forbidden")
+	expectError(t, h.do("POST", openURLPath, good), 403, "forbidden")
+	expectError(t, h.do("POST", openURLPath, good, "X-IDE-Client", "", "X_IDE_Client", "1"), 403, "forbidden")
+	// Body problems.
+	for _, body := range []string{
+		`not json`,
+		`{"session":"` + s.ID + `","url":"` + raw + `","extra":1}`,
+		`{"session":"` + s.ID + `","url":"` + raw + `"} {}`,
+		`{"session":"` + s.ID + `"`,
+		`null`,
+		`{"session":"short","url":"` + raw + `"}`,
+		`{"session":"` + strings.ToUpper(s.ID) + `","url":"` + raw + `"}`,
+		openURLPayload(s.ID, ""),
+		openURLPayload(s.ID, "file:///etc/passwd"),
+		openURLPayload(s.ID, "javascript:alert(1)"),
+		openURLPayload(s.ID, "ftp://example.com/"),
+		openURLPayload(s.ID, "//example.com/x"),
+		openURLPayload(s.ID, "http://"),
+		openURLPayload(s.ID, "https:///path"),
+		openURLPayload(s.ID, "https://example.com/a b"),
+		openURLPayload(s.ID, "https://example.com/a\nb"),
+		openURLPayload(s.ID, "https://example.com/\x00"),
+		openURLPayload(s.ID, "https://example.com/a\x7fb"),
+		openURLPayload(s.ID, "https://example.com/"+strings.Repeat("a", 4096)),
+	} {
+		expectError(t, h.do("POST", openURLPath, body, "X-IDE-Client", ""), 400, "bad_request")
+	}
+	expectError(t, h.do("POST", openURLPath, openURLPayload(newID(), raw), "X-IDE-Client", ""), 404, "not_found")
+	// Body too large.
+	big := good + strings.Repeat(" ", 9<<10)
+	expectError(t, h.do("POST", openURLPath, big, "X-IDE-Client", ""), 400, "bad_request")
+	// Nothing leaked to the log.
+	logs := h.log.String()
+	if strings.Contains(logs, raw) || strings.Contains(logs, "example.com") || strings.Contains(logs, s.ID) {
+		t.Errorf("log leaked: %q", logs)
+	}
+}
+
+func TestSessionOpenURL(t *testing.T) {
+	now := time.Unix(0, 0)
+	s := &session{
+		m:       &manager{cfg: config{now: func() time.Time { return now }}},
+		running: true,
+		conns:   map[*conn]struct{}{},
+	}
+	if d, l := s.openURL("https://example.com/a"); d || l {
+		t.Fatalf("detached: %v %v", d, l)
+	}
+	// Five per window, counted even with nobody attached.
+	for i := 1; i < openURLBurst; i++ {
+		if d, l := s.openURL("https://example.com/a"); d || l {
+			t.Fatalf("detached %d: %v %v", i, d, l)
+		}
+	}
+	if _, l := s.openURL("https://example.com/a"); !l {
+		t.Fatal("not rate limited")
+	}
+	now = now.Add(openURLWindow + time.Second)
+	c := &conn{wake: make(chan struct{}, 1), client: &clientState{}}
+	s.conns[c] = struct{}{}
+	var want []string
+	for i := 1; i <= openURLPending; i++ {
+		if i > 1 {
+			// Advance past the window each time so only the pending cap matters.
+			now = now.Add(openURLWindow + time.Second)
+		}
+		u := fmt.Sprintf("https://example.com/%d", i)
+		want = append(want, u)
+		if d, l := s.openURL(u); !d || l {
+			t.Fatalf("attached %d: %v %v", i, d, l)
+		}
+	}
+	if len(c.pendingURLs) != openURLPending || !slices.Equal(c.pendingURLs, want) {
+		t.Fatalf("pending %v, want %v", c.pendingURLs, want)
+	}
+	// A full queue is not evicted; the request is accepted but reports that
+	// it was not queued for any client.
+	now = now.Add(openURLWindow + time.Second)
+	if d, l := s.openURL("https://example.com/overflow"); d || l {
+		t.Fatalf("full queue: delivered=%v limited=%v, want false false", d, l)
+	}
+	if !slices.Equal(c.pendingURLs, want) {
+		t.Fatalf("pending after full queue %v, want %v", c.pendingURLs, want)
+	}
+	s.removed = true
+	if d, l := s.openURL("https://example.com/x"); d || l {
+		t.Fatalf("removed: %v %v", d, l)
+	}
+}
+
+func TestShellEnvBrowserAndHome(t *testing.T) {
+	base := []string{"HOME=/Users/me", "HANDLINE_HOME=/var/tmp/h", "BROWSER=/old/browser"}
+	env := shellEnv(base, "/bin/sh", "/Users/me", "/var/tmp/h/open-url")
+	got := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		if _, dup := got[k]; dup {
+			t.Fatalf("%s twice", k)
+		}
+		got[k] = v
+	}
+	if got["BROWSER"] != "/var/tmp/h/open-url" {
+		t.Errorf("BROWSER=%q", got["BROWSER"])
+	}
+	if got["HANDLINE_HOME"] != "/var/tmp/h" {
+		t.Errorf("HANDLINE_HOME=%q", got["HANDLINE_HOME"])
+	}
+	// A helper with whitespace or a colon is left out.
+	for _, bad := range []string{"/tmp/a:b", "/tmp/a b", "/tmp/a\tb", "/tmp/a\nb", "/tmp/a\rb"} {
+		for _, kv := range shellEnv(nil, "/bin/sh", "/Users/me", bad) {
+			if strings.HasPrefix(kv, "BROWSER=") {
+				t.Errorf("%q: BROWSER=%s", bad, kv)
+			}
+		}
+	}
+	// Empty HANDLINE_HOME is not kept; a non-empty one is.
+	for _, kv := range shellEnv([]string{"HANDLINE_HOME="}, "/bin/sh", "/Users/me", "") {
+		if strings.HasPrefix(kv, "HANDLINE_HOME=") {
+			t.Errorf("empty HANDLINE_HOME kept: %s", kv)
+		}
+	}
+	kept := false
+	for _, kv := range shellEnv([]string{"HANDLINE_HOME=/h"}, "/bin/sh", "/Users/me", "") {
+		if kv == "HANDLINE_HOME=/h" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Error("HANDLINE_HOME not kept")
+	}
+	for _, kv := range shellEnv([]string{}, "/bin/sh", "/Users/me", "") {
+		if strings.HasPrefix(kv, "BROWSER=") {
+			t.Errorf("BROWSER without a helper: %s", kv)
+		}
+	}
+}
+
+func TestSessionTermSessionEnv(t *testing.T) {
+	h := newHarness(t)
+	s := h.create("")
+	c := h.dial(s.ID, randomClientID(), -1)
+	c.send(1, "echo TERM_SID=$HANDLINE_TERM_SESSION\r")
+	c.waitOutput("TERM_SID="+s.ID, 5*time.Second)
+}
+
+func TestSessionEnvSliceNotMutated(t *testing.T) {
+	h := newHarness(t)
+	shared := h.testEnv()
+	before := slices.Clone(shared)
+	h.use(func(string) *exec.Cmd {
+		c := exec.Command("/bin/sh")
+		c.Env = shared
+		return c
+	})
+	s1, err := h.m.create(h.home, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := h.m.create(h.home, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(shared, before) {
+		t.Fatalf("shared env changed: %v", shared)
+	}
+	if s1.id == s2.id {
+		t.Fatal("two sessions got the same id")
+	}
+	for _, s := range []*session{s1, s2} {
+		want := "HANDLINE_TERM_SESSION=" + s.id
+		if !slices.Contains(s.cmd.Env, want) {
+			t.Errorf("env %v missing %s", s.cmd.Env, want)
+		}
+		for _, kv := range s.cmd.Env {
+			if strings.HasPrefix(kv, "HANDLINE_TERM_SESSION=") && kv != want {
+				t.Errorf("env has %q, want %q", kv, want)
+			}
+		}
+		for _, kv := range before {
+			if !slices.Contains(s.cmd.Env, kv) {
+				t.Errorf("env lost %q", kv)
+			}
+		}
+	}
 }
 
 func TestBadRequests(t *testing.T) {

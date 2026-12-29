@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/coder/websocket"
 )
@@ -36,6 +37,10 @@ const (
 	// nothing outside /__ide/term here. host/start.sh and host/stop.sh
 	// read the number of running sessions from it.
 	healthPath = "/healthz"
+	// openURLPath is on the unix socket only, like healthPath: it is how
+	// `handline open-url` in a shell hands a URL to the app, and Serve
+	// never forwards it.
+	openURLPath = "/open-url"
 )
 
 // Auth decides whether a request may be served, after the checks API.md
@@ -161,7 +166,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // route splits a path into the endpoint for the log and the session id.
 func route(p string) (endpoint, id string) {
-	if p == healthPath {
+	if p == healthPath || p == openURLPath {
 		return p, ""
 	}
 	rest, ok := strings.CutPrefix(p, prefix+"/sessions")
@@ -187,6 +192,35 @@ func route(p string) (endpoint, id string) {
 var idPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func validID(s string) bool { return idPattern.MatchString(s) }
+
+func validOpenURL(raw string) bool {
+	if len(raw) == 0 || len(raw) > 4096 {
+		return false
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		return true
+	}
+	return false
+}
+
+func headerPresent(h http.Header, name string) bool {
+	for k := range h {
+		if strings.EqualFold(k, name) || strings.EqualFold(strings.ReplaceAll(k, "_", "-"), name) {
+			return true
+		}
+	}
+	return false
+}
 
 var clientPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
@@ -232,6 +266,9 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, http.StatusOK, h)
 		return nil
 	}
+	if ep == openURLPath {
+		return s.serveOpenURL(w, r)
+	}
 	// A browser always sends Origin on a WebSocket and on a cross-site
 	// POST or DELETE; the app never does.
 	if _, ok := r.Header["Origin"]; ok {
@@ -274,6 +311,46 @@ func (s *server) handle(w http.ResponseWriter, r *http.Request) error {
 		return s.serveSocket(w, r, id)
 	}
 	return errNoRoute
+}
+
+// serveOpenURL takes a URL from `handline open-url` in one of our shells
+// and sends it live to that session's attached clients. It is on the unix
+// socket only; Origin and X-IDE-Client are refused as well, in case it is
+// ever reached through a proxy.
+func (s *server) serveOpenURL(w http.ResponseWriter, r *http.Request) error {
+	if r.Method != http.MethodPost {
+		return errMethod("POST")
+	}
+	if headerPresent(r.Header, "Origin") || headerPresent(r.Header, "X-IDE-Client") {
+		return errForbidden
+	}
+	var req struct {
+		Session string `json:"session"`
+		URL     string `json:"url"`
+	}
+	body := http.MaxBytesReader(w, r.Body, 8<<10)
+	defer body.Close()
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return errBadRequest("The body is not the JSON expected.")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errBadRequest("The body is not the JSON expected.")
+	}
+	if !validID(req.Session) || !validOpenURL(req.URL) {
+		return errBadRequest("The session or URL is not valid.")
+	}
+	ss := s.m.get(req.Session)
+	if ss == nil {
+		return errNotFound
+	}
+	delivered, limited := ss.openURL(req.URL)
+	if limited {
+		return &apiError{http.StatusTooManyRequests, "rate_limited", "Too many open-url requests."}
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"delivered": delivered})
+	return nil
 }
 
 func (s *server) serveList(w http.ResponseWriter, r *http.Request) error {
